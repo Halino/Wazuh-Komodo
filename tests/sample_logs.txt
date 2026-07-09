@@ -1,0 +1,31 @@
+# Sample Komodo audit lines for testing with wazuh-logtest.
+# These are exactly the JSON objects komodo-audit.py appends to the audit log
+# (log_format "json": one JSON object per line, no syslog header - matched by
+# content). Run: /var/ossec/bin/wazuh-logtest
+# Then paste any JSON line below (without the leading "# " comment prefix).
+# Usernames are generic; no real hosts, IPs, or stack names.
+
+# ---- Deploy a stack, success (rules 110800 -> 110801) ----
+{"app":"komodo","komodo_op":"DeployStack","dstuser":"alice","komodo_success":"true","komodo_status":"Complete","komodo_target_type":"Stack","komodo_target_id":"example-web","komodo_time":"2026-07-09T12:00:00Z"}
+
+# ---- Update a stack, success (rules 110800 -> 110801) ----
+{"app":"komodo","komodo_op":"UpdateStack","dstuser":"alice","komodo_success":"true","komodo_status":"Complete","komodo_target_type":"Stack","komodo_target_id":"example-monitoring","komodo_time":"2026-07-09T12:05:00Z"}
+
+# ---- Destroy a stack (DESTRUCTIVE, rule 110802 on top of 110801) ----
+{"app":"komodo","komodo_op":"DestroyStack","dstuser":"bob","komodo_success":"true","komodo_status":"Complete","komodo_target_type":"Stack","komodo_target_id":"example-legacy","komodo_time":"2026-07-09T12:10:00Z"}
+
+# ---- Prune images on a server (DESTRUCTIVE, rule 110802) ----
+{"app":"komodo","komodo_op":"PruneImages","dstuser":"system","komodo_success":"true","komodo_status":"Complete","komodo_target_type":"Server","komodo_target_id":"example-node-1","komodo_time":"2026-07-09T12:15:00Z"}
+
+# ---- Build fails (FAILED, rule 110803 on top of 110801) ----
+{"app":"komodo","komodo_op":"RunBuild","dstuser":"carol","komodo_success":"false","komodo_status":"Complete","komodo_target_type":"Build","komodo_target_id":"example-api-image","komodo_time":"2026-07-09T12:20:00Z"}
+
+# ---- Delete a stack that fails (DESTRUCTIVE + FAILED, rules 110802 and 110803) ----
+{"app":"komodo","komodo_op":"DeleteStack","dstuser":"bob","komodo_success":"false","komodo_status":"Complete","komodo_target_type":"Stack","komodo_target_id":"example-old-db","komodo_time":"2026-07-09T12:25:00Z"}
+
+# Notes:
+# - Every line first matches 110800 (grouping) then 110801 (base operation).
+# - 110802 adds on top for destroy/delete/remove/prune operations.
+# - 110803 adds on top when komodo_success is "false".
+# - A destroy/delete that also failed matches BOTH 110802 and 110803 in logtest;
+#   Wazuh emits the alert for the highest-priority matching rule.

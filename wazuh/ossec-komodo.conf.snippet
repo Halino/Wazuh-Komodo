@@ -1,0 +1,52 @@
+<!--
+  Snippet for ossec.conf (inside <ossec_config>) on the Wazuh agent or manager
+  that runs komodo-audit.py. It tells Wazuh to collect the JSON audit log the
+  harvester writes. Rules load automatically from /var/ossec/etc/rules/.
+
+  The log is one JSON object per line, so use log_format "json" (no syslog header,
+  matched by content) - Wazuh's built-in JSON decoder parses each field.
+-->
+
+<localfile>
+  <log_format>json</log_format>
+  <location>/var/log/wazuh-komodo-audit.log</location>
+</localfile>
+
+<!--
+  Run the harvester on a schedule. The API key/secret must stay in the job's
+  environment, never in the audit log. Two common options:
+
+  1) cron  (crontab -e as root). Poll every 5 minutes:
+
+       KOMODO_API_KEY=your-komodo-api-key
+       KOMODO_API_SECRET=your-komodo-api-secret
+       KOMODO_URL=http://localhost:9120
+       */5 * * * * /usr/bin/python3 /opt/wazuh-komodo/komodo-audit.py >> /var/log/wazuh-komodo-audit.cron.log 2>&1
+
+  2) systemd timer + service, with secrets in an EnvironmentFile readable only by
+     root (chmod 600):
+
+     /etc/systemd/system/wazuh-komodo-audit.service
+       [Unit]
+       Description=Wazuh Komodo control-plane audit harvester
+       [Service]
+       Type=oneshot
+       EnvironmentFile=/etc/wazuh-komodo/komodo.env
+       ExecStart=/usr/bin/python3 /opt/wazuh-komodo/komodo-audit.py
+
+     /etc/systemd/system/wazuh-komodo-audit.timer
+       [Unit]
+       Description=Run the Wazuh Komodo audit harvester every 5 minutes
+       [Timer]
+       OnCalendar=*:0/5
+       Persistent=true
+       [Install]
+       WantedBy=timers.target
+
+     /etc/wazuh-komodo/komodo.env  (chmod 600, owned by root)
+       KOMODO_API_KEY=your-komodo-api-key
+       KOMODO_API_SECRET=your-komodo-api-secret
+       KOMODO_URL=http://localhost:9120
+
+     Enable with: systemctl enable --now wazuh-komodo-audit.timer
+-->
