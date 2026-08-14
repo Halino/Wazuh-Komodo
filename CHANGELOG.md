@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Follow `ListUpdates` pagination so bursts larger than one API page are not
+  silently dropped.
+- Write the cursor atomically and only after the audit log is durable.
+- Fail closed on corrupt cursor state or a pagination safety-limit breach.
+
 ### Added
 - Initial release: Komodo control-plane audit for Wazuh.
 - **`komodo-audit.py`** harvester: polls the Komodo read API

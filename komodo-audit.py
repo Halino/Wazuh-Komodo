@@ -42,6 +42,7 @@ import datetime
 import json
 import os
 import sys
+import tempfile
 import urllib.request
 
 # ---- Configuration from the environment ------------------------------------
@@ -54,6 +55,7 @@ API_KEY = os.environ.get("KOMODO_API_KEY", "")
 API_SECRET = os.environ.get("KOMODO_API_SECRET", "")
 
 HTTP_TIMEOUT = 20
+MAX_PAGES = int(os.environ.get("KOMODO_MAX_PAGES", "100"))
 
 
 def read_api(rtype, params=None):
@@ -73,20 +75,71 @@ def read_api(rtype, params=None):
 
 
 def load_state():
-    """Return the saved state dict, or {} if there is none / it is unreadable."""
-    if os.path.exists(STATE):
-        try:
-            with open(STATE) as fh:
-                return json.load(fh)
-        except Exception:
-            pass
-    return {}
+    """Return ({state}, missing); corrupt state is a fail-closed condition."""
+    if not os.path.exists(STATE):
+        return {}, True
+    try:
+        with open(STATE) as fh:
+            state = json.load(fh)
+        if not isinstance(state, dict):
+            raise ValueError("state is not a JSON object")
+        if int(state.get("last_ts", 0)) < 0:
+            raise ValueError("last_ts is negative")
+        return state, False
+    except Exception as exc:
+        sys.exit(
+            f"komodo-audit: state file {STATE!r} is unreadable ({exc}); "
+            "refusing to reseed because that would skip control-plane events"
+        )
 
 
 def save_state(state):
-    os.makedirs(os.path.dirname(STATE) or ".", exist_ok=True)
-    with open(STATE, "w") as fh:
-        json.dump(state, fh)
+    """Durably replace state without exposing a truncated JSON file."""
+    directory = os.path.dirname(STATE) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=directory)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(state, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temporary, STATE)
+    except Exception:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def fetch_new(last_ts):
+    """Read every page newer than last_ts from the newest-first API."""
+    updates = []
+    page = 0
+    for _ in range(MAX_PAGES):
+        response = read_api("ListUpdates", {"page": page})
+        batch = response.get("updates", []) or []
+        if not batch:
+            break
+
+        reached_cursor = False
+        for update in batch:
+            if int(update.get("start_ts", 0)) > last_ts:
+                updates.append(update)
+            else:
+                reached_cursor = True
+        if reached_cursor:
+            break
+
+        next_page = response.get("next_page")
+        if next_page in (None, False, ""):
+            break
+        page = next_page
+    else:
+        raise RuntimeError(
+            f"pagination exceeded KOMODO_MAX_PAGES={MAX_PAGES}; state not advanced"
+        )
+    return updates
 
 
 def iso_utc(ms):
@@ -100,24 +153,26 @@ def main():
     if not API_KEY or not API_SECRET:
         sys.exit("komodo-audit: set KOMODO_API_KEY and KOMODO_API_SECRET")
 
-    try:
-        updates = read_api("ListUpdates").get("updates", [])
-    except Exception as exc:
-        sys.exit(f"komodo-audit: API call failed: {exc}")
-
-    state = load_state()
+    state, state_missing = load_state()
     last = int(state.get("last_ts", 0))
 
     # First run: seed the state to the newest operation and emit nothing, so the
     # whole pre-existing history is skipped rather than backfilled into Wazuh.
-    if not state:
+    if state_missing:
+        try:
+            updates = read_api("ListUpdates", {"page": 0}).get("updates", []) or []
+        except Exception as exc:
+            sys.exit(f"komodo-audit: API call failed: {exc}")
         newest = max((int(u.get("start_ts", 0)) for u in updates), default=0)
         save_state({"last_ts": newest})
         print(f"komodo-audit: seeded to {newest} "
               f"({len(updates)} historical operations skipped)")
         return
 
-    new = [u for u in updates if int(u.get("start_ts", 0)) > last]
+    try:
+        new = fetch_new(last)
+    except Exception as exc:
+        sys.exit(f"komodo-audit: API/pagination failed: {exc}")
     highest = last
     written = 0
 
@@ -139,6 +194,8 @@ def main():
             }
             fh.write(json.dumps(event, ensure_ascii=False) + "\n")
             written += 1
+        fh.flush()
+        os.fsync(fh.fileno())
 
     state["last_ts"] = highest
     save_state(state)
