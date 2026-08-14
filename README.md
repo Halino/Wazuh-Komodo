@@ -35,6 +35,11 @@ of the last operation it has seen, and on each run emits only the newer ones. On
 the **first run** it seeds the state to the newest existing operation and writes
 nothing, so it does not backfill the whole history.
 
+All API pages newer than the cursor are followed, so more than one page of
+operations between runs is not lost. The state is replaced atomically after the
+output log is flushed. A corrupt state file causes a non-zero, fail-closed exit
+instead of silently reseeding past unseen operations.
+
 Each emitted event is one JSON line:
 
 ```json
@@ -63,6 +68,7 @@ Everything is read from environment variables.
 | `KOMODO_URL` | no | `http://localhost:9120` | Komodo Core base URL |
 | `KOMODO_AUDIT_LOG` | no | `/var/log/wazuh-komodo-audit.log` | Output log Wazuh collects |
 | `KOMODO_AUDIT_STATE` | no | `/var/lib/wazuh-komodo/komodo-audit.state` | Last-seen state file |
+| `KOMODO_MAX_PAGES` | no | `100` | Pagination safety cap; exceeding it leaves state unchanged |
 
 The key/secret are only ever used as request headers and are **never** written to
 the audit log. Keep them in the cron environment or a systemd `EnvironmentFile`
