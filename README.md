@@ -68,11 +68,17 @@ Everything is read from environment variables.
 | `KOMODO_URL` | no | `http://localhost:9120` | Komodo Core base URL |
 | `KOMODO_AUDIT_LOG` | no | `/var/log/wazuh-komodo-audit.log` | Output log Wazuh collects |
 | `KOMODO_AUDIT_STATE` | no | `/var/lib/wazuh-komodo/komodo-audit.state` | Last-seen state file |
+| `KOMODO_AUDIT_HEARTBEAT` | no | disabled | Optional separate file containing the Unix timestamp of the last successful poll |
 | `KOMODO_MAX_PAGES` | no | `100` | Pagination safety cap; exceeding it leaves state unchanged |
 
 The key/secret are only ever used as request headers and are **never** written to
 the audit log. Keep them in the cron environment or a systemd `EnvironmentFile`
 (`chmod 600`, owned by root) - see `wazuh/ossec-komodo.conf.snippet`.
+
+For external health monitoring, set `KOMODO_AUDIT_HEARTBEAT` and watch the age of
+the timestamp against your polling interval. The file advances after the cursor
+is saved, including successful polls with zero new operations. An API error or
+invalid response leaves the existing heartbeat in place.
 
 ## Security note: why this uses the API, not the container logs
 
