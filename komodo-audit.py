@@ -50,6 +50,7 @@ BASE_URL = os.environ.get("KOMODO_URL", "http://localhost:9120").rstrip("/")
 READ_URL = BASE_URL + "/read"
 OUT = os.environ.get("KOMODO_AUDIT_LOG", "/var/log/wazuh-komodo-audit.log")
 STATE = os.environ.get("KOMODO_AUDIT_STATE", "/var/lib/wazuh-komodo/komodo-audit.state")
+HEARTBEAT = os.environ.get("KOMODO_AUDIT_HEARTBEAT", "")
 
 API_KEY = os.environ.get("KOMODO_API_KEY", "")
 API_SECRET = os.environ.get("KOMODO_API_SECRET", "")
@@ -93,17 +94,17 @@ def load_state():
         )
 
 
-def save_state(state):
-    """Durably replace state without exposing a truncated JSON file."""
-    directory = os.path.dirname(STATE) or "."
+def write_atomic(path, text):
+    """Durably replace a checkpoint without exposing a partial file."""
+    directory = os.path.dirname(path) or "."
     os.makedirs(directory, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=directory)
     try:
         with os.fdopen(fd, "w") as fh:
-            json.dump(state, fh)
+            fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(temporary, STATE)
+        os.replace(temporary, path)
     except Exception:
         try:
             os.unlink(temporary)
@@ -112,13 +113,25 @@ def save_state(state):
         raise
 
 
+def save_state(state):
+    write_atomic(STATE, json.dumps(state))
+    if HEARTBEAT:
+        write_atomic(HEARTBEAT, f"{int(datetime.datetime.now().timestamp())}\n")
+
+
+def updates_page(response):
+    if not isinstance(response, dict) or not isinstance(response.get("updates"), list):
+        raise ValueError("ListUpdates response is missing an updates list")
+    return response["updates"]
+
+
 def fetch_new(last_ts):
     """Read every page newer than last_ts from the newest-first API."""
     updates = []
     page = 0
     for _ in range(MAX_PAGES):
         response = read_api("ListUpdates", {"page": page})
-        batch = response.get("updates", []) or []
+        batch = updates_page(response)
         if not batch:
             break
 
@@ -153,6 +166,9 @@ def main():
     if not API_KEY or not API_SECRET:
         sys.exit("komodo-audit: set KOMODO_API_KEY and KOMODO_API_SECRET")
 
+    if HEARTBEAT and os.path.realpath(HEARTBEAT) in {os.path.realpath(STATE), os.path.realpath(OUT)}:
+        sys.exit("komodo-audit: the heartbeat must use a separate path")
+
     state, state_missing = load_state()
     last = int(state.get("last_ts", 0))
 
@@ -160,7 +176,7 @@ def main():
     # whole pre-existing history is skipped rather than backfilled into Wazuh.
     if state_missing:
         try:
-            updates = read_api("ListUpdates", {"page": 0}).get("updates", []) or []
+            updates = updates_page(read_api("ListUpdates", {"page": 0}))
         except Exception as exc:
             sys.exit(f"komodo-audit: API call failed: {exc}")
         newest = max((int(u.get("start_ts", 0)) for u in updates), default=0)

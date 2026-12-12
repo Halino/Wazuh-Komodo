@@ -3,6 +3,7 @@ import importlib.util
 import pathlib
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "komodo-audit.py"
 SPEC = importlib.util.spec_from_file_location("komodo_audit", SCRIPT)
@@ -25,6 +26,30 @@ class KomodoAuditTests(unittest.TestCase):
             )
         finally:
             MODULE.read_api = original
+
+    def test_heartbeat_advances_after_valid_poll_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            heartbeat = root / "audit.last"
+            with patch.multiple(MODULE, STATE=str(root / "state.json"),
+                                OUT=str(root / "audit.log"), HEARTBEAT=str(heartbeat),
+                                API_KEY="example", API_SECRET="example", create=True):
+                with patch.object(MODULE, "read_api", return_value={"updates": []}):
+                    MODULE.main()  # Successful first-run seed without historical events.
+                self.assertGreater(int(heartbeat.read_text()), 0)
+                heartbeat.write_text("1")
+                with patch.object(MODULE, "read_api", return_value={"updates": []}):
+                    MODULE.main()  # Successful quiet poll must also refresh health.
+                self.assertGreater(int(heartbeat.read_text()), 1)
+                heartbeat.write_text("1")
+                state = (root / "state.json").read_text()
+                for bad_response in ({"error": "temporarily unavailable"}, {"updates": {}}):
+                    with self.subTest(response=bad_response):
+                        with patch.object(MODULE, "read_api", return_value=bad_response):
+                            with self.assertRaises(SystemExit):
+                                MODULE.main()
+                        self.assertEqual(heartbeat.read_text(), "1")
+                        self.assertEqual((root / "state.json").read_text(), state)
 
     def test_corrupt_state_fails_closed(self):
         original = MODULE.STATE
