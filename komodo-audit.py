@@ -57,6 +57,7 @@ API_SECRET = os.environ.get("KOMODO_API_SECRET", "")
 
 HTTP_TIMEOUT = 20
 MAX_PAGES = int(os.environ.get("KOMODO_MAX_PAGES", "100"))
+MAX_START_TS = 253_402_300_799_999  # Last millisecond representable by datetime.
 
 
 def read_api(rtype, params=None):
@@ -122,7 +123,12 @@ def save_state(state):
 def updates_page(response):
     if not isinstance(response, dict) or not isinstance(response.get("updates"), list):
         raise ValueError("ListUpdates response is missing an updates list")
-    return response["updates"]
+    updates = response["updates"]
+    for update in updates:
+        timestamp = update.get("start_ts") if isinstance(update, dict) else None
+        if type(timestamp) is not int or not 0 <= timestamp <= MAX_START_TS:
+            raise ValueError("ListUpdates item is missing a valid start_ts")
+    return updates
 
 
 def fetch_new(last_ts):
@@ -137,7 +143,7 @@ def fetch_new(last_ts):
 
         reached_cursor = False
         for update in batch:
-            if int(update.get("start_ts", 0)) > last_ts:
+            if update["start_ts"] > last_ts:
                 updates.append(update)
             else:
                 reached_cursor = True
@@ -179,7 +185,7 @@ def main():
             updates = updates_page(read_api("ListUpdates", {"page": 0}))
         except Exception as exc:
             sys.exit(f"komodo-audit: API call failed: {exc}")
-        newest = max((int(u.get("start_ts", 0)) for u in updates), default=0)
+        newest = max((u["start_ts"] for u in updates), default=0)
         save_state({"last_ts": newest})
         print(f"komodo-audit: seeded to {newest} "
               f"({len(updates)} historical operations skipped)")
@@ -194,8 +200,8 @@ def main():
 
     os.makedirs(os.path.dirname(OUT) or ".", exist_ok=True)
     with open(OUT, "a") as fh:
-        for u in sorted(new, key=lambda x: int(x.get("start_ts", 0))):
-            ts = int(u.get("start_ts", 0))
+        for u in sorted(new, key=lambda x: x["start_ts"]):
+            ts = u["start_ts"]
             highest = max(highest, ts)
             target = u.get("target", {}) or {}
             event = {

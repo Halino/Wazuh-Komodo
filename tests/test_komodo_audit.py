@@ -43,13 +43,20 @@ class KomodoAuditTests(unittest.TestCase):
                 self.assertGreater(int(heartbeat.read_text()), 1)
                 heartbeat.write_text("1")
                 state = (root / "state.json").read_text()
-                for bad_response in ({"error": "temporarily unavailable"}, {"updates": {}}):
+                for bad_response in (
+                    {"error": "temporarily unavailable"},
+                    {"updates": {}},
+                    {"updates": [{"start_ts": 45}, {"operation": "Deploy"}], "next_page": 1},
+                    {"updates": [{"start_ts": True}]},
+                    {"updates": [{"start_ts": 45}, {"start_ts": 253_402_300_800_000}]},
+                ):
                     with self.subTest(response=bad_response):
                         with patch.object(MODULE, "read_api", return_value=bad_response):
                             with self.assertRaises(SystemExit):
                                 MODULE.main()
                         self.assertEqual(heartbeat.read_text(), "1")
                         self.assertEqual((root / "state.json").read_text(), state)
+                        self.assertEqual((root / "audit.log").read_text(), "")
 
     def test_corrupt_state_fails_closed(self):
         original = MODULE.STATE
